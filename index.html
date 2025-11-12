@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Arraste para revelar o oceano</title>
+  <style>
+    :root{--bg1:#7ad0ff;--bg2:#036b9f;--sand:#f0d9b5}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Arial;background:linear-gradient(180deg,#aee2ff 0%, #7ad0ff 60%, #036b9f 100%);}
+    .stage{position:relative;height:100vh;overflow:hidden;display:flex;align-items:center;justify-content:center}
+
+    /* ocean layer (underneath) */
+    .ocean{
+      position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;
+      background:linear-gradient(180deg,#91e1ff 0%, #0284a2 60%, #01475f 100%);
+    }
+    /* simple sun */
+    .sun{position:absolute;top:8vh;left:12vw;width:120px;height:120px;border-radius:50%;background:radial-gradient(circle at 30% 30%, #fff3a8 0%, #ffd36b 40%, rgba(255,200,100,0) 70%);filter:blur(2px);opacity:0.95}
+
+    /* SVG waves */
+    .waves{width:100%;height:40vh;pointer-events:none}
+    .waves svg{display:block;width:100%;height:100%}
+
+    /* sand / shore */
+    .shore{width:100%;height:20vh;background:linear-gradient(180deg,var(--sand),#e8c997);box-shadow:inset 0 8px 20px rgba(0,0,0,0.08)}
+
+    /* top cover that will be 'erased' by the brush */
+    .cover{
+      position:absolute;inset:0;background:linear-gradient(180deg,#f8f7f3 0%, #dfe6ea 100%);display:flex;flex-direction:column;align-items:center;justify-content:center;
+    }
+    .title{position:relative;z-index:10;text-align:center}
+    h1{margin:0;font-size:clamp(20px,4vw,48px);color:#10323a}
+    p{margin:6px 0 0;color:#2b5a61}
+
+    /* canvas sits above ocean and below UI, used as mask */
+    canvas.mask{position:absolute;inset:0;z-index:5}
+
+    /* UI */
+    .controls{position:fixed;right:18px;bottom:18px;z-index:20;display:flex;gap:8px}
+    button{background:#ffffffaa;border:1px solid rgba(0,0,0,0.06);padding:8px 12px;border-radius:8px;font-weight:600;cursor:pointer}
+    button:active{transform:translateY(1px)}
+
+    .hint{position:fixed;left:18px;bottom:18px;background:linear-gradient(180deg,#ffffffcc,#ffffffaa);padding:8px 12px;border-radius:8px;border:1px solid rgba(0,0,0,0.06);z-index:20}
+
+    @media (max-width:600px){.controls{right:10px;bottom:10px}.hint{left:10px;bottom:10px}}
+  </style>
+</head>
+<body>
+  <div class="stage">
+    <div class="ocean" aria-hidden="true">
+      <div class="sun"></div>
+      <div class="waves">
+        <!-- layered SVG waves to look nice without external images -->
+        <svg viewBox="0 0 1440 320" preserveAspectRatio="none">
+          <path fill="#76d0ff" fill-opacity="1" d="M0,160L48,176C96,192,192,224,288,234.7C384,245,480,235,576,213.3C672,192,768,160,864,160C960,160,1056,192,1152,208C1248,224,1344,224,1392,224L1440,224L1440,320L1392,320C1344,320,1248,320,1152,320C1056,320,960,320,864,320C768,320,672,320,576,320C480,320,384,320,288,320C192,320,96,320,48,320L0,320Z"></path>
+        </svg>
+        <svg viewBox="0 0 1440 320" preserveAspectRatio="none" style="position:absolute;top:0;left:0;opacity:0.6">
+          <path fill="#0ea5a9" fill-opacity="0.6" d="M0,224L48,208C96,192,192,160,288,154.7C384,149,480,171,576,181.3C672,192,768,192,864,186.7C960,181,1056,171,1152,160C1248,149,1344,139,1392,133.3L1440,128L1440,320L1392,320C1344,320,1248,320,1152,320C1056,320,960,320,864,320C768,320,672,320,576,320C480,320,384,320,288,320C192,320,96,320,48,320L0,320Z"></path>
+        </svg>
+      </div>
+      <div class="shore"></div>
+    </div>
+
+    <div class="cover">
+      <div class="title">
+        <h1>Arraste a tela</h1>
+        <p>Arraste com o dedo ou mouse para revelar o oceano.</p>
+      </div>
+    </div>
+
+    <!-- canvas used to mask the top cover, we will 'erase' the cover where user drags -->
+    <canvas class="mask"></canvas>
+
+    <div class="controls">
+      <button id="resetBtn">Reiniciar</button>
+      <button id="saveBtn">Salvar imagem</button>
+    </div>
+
+    <div class="hint">Arraste para revelar • Toque/arraste no celular</div>
+  </div>
+
+  <script>
+    // Setup
+    const canvas = document.querySelector('canvas.mask');
+    const ctx = canvas.getContext('2d');
+    const cover = document.querySelector('.cover');
+    let w = canvas.width = innerWidth;
+    let h = canvas.height = innerHeight;
+
+    // Initially fill the canvas with an opaque color matching the cover so that we'll erase it to reveal.
+    function fillCover(){
+      ctx.clearRect(0,0,w,h);
+      // draw a full-rect with same gradient as .cover to blend seamlessly
+      const grad = ctx.createLinearGradient(0,0,0,h);
+      grad.addColorStop(0, '#f8f7f3');
+      grad.addColorStop(1, '#dfe6ea');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0,0,w,h);
+    }
+
+    fillCover();
+
+    // Brush settings
+    const brush = {radius: Math.round(Math.max(w,h) * 0.06), lastX:0, lastY:0, isDown:false};
+
+    // Resize handling
+    window.addEventListener('resize', ()=>{
+      w = canvas.width = innerWidth;
+      h = canvas.height = innerHeight;
+      brush.radius = Math.round(Math.max(w,h) * 0.06);
+      fillCover();
+    });
+
+    // Utility to draw smooth stroke by stamping circles along the line
+    function stampLine(x1,y1,x2,y2){
+      const dx = x2-x1; const dy = y2-y1; const dist = Math.hypot(dx,dy);
+      const step = brush.radius/2; const steps = Math.max(1, Math.ceil(dist/step));
+      for(let i=0;i<=steps;i++){
+        const t = i/steps; const x = x1 + dx*t; const y = y1 + dy*t;
+        stamp(x,y);
+      }
+    }
+
+    function stamp(x,y){
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-out'; // erase mode
+      ctx.beginPath();
+      ctx.arc(x, y, brush.radius, 0, Math.PI*2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Pointer event handlers
+    function onDown(evt){
+      evt.preventDefault();
+      brush.isDown = true;
+      const p = getPoint(evt);
+      brush.lastX = p.x; brush.lastY = p.y;
+      stamp(p.x,p.y);
+    }
+    function onMove(evt){
+      if(!brush.isDown) return;
+      evt.preventDefault();
+      const p = getPoint(evt);
+      stampLine(brush.lastX, brush.lastY, p.x, p.y);
+      brush.lastX = p.x; brush.lastY = p.y;
+    }
+    function onUp(evt){
+      brush.isDown = false;
+    }
+
+    function getPoint(evt){
+      const rect = canvas.getBoundingClientRect();
+      if(evt.touches && evt.touches[0]){
+        return {x: evt.touches[0].clientX - rect.left, y: evt.touches[0].clientY - rect.top};
+      } else {
+        return {x: evt.clientX - rect.left, y: evt.clientY - rect.top};
+      }
+    }
+
+    // Mouse
+    canvas.addEventListener('mousedown', onDown);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    // Touch
+    canvas.addEventListener('touchstart', onDown, {passive:false});
+    canvas.addEventListener('touchmove', onMove, {passive:false});
+    window.addEventListener('touchend', onUp);
+
+    // Add tiny hint: reveal a center circle automatically on load
+    window.addEventListener('load', ()=>{
+      const cx = w/2; const cy = h/2;
+      const initial = Math.max(brush.radius*0.6, 30);
+      for(let r=initial; r<brush.radius*3; r+=initial*0.8){
+        ctx.globalCompositeOperation = 'destination-out';
+        ctx.beginPath(); ctx.arc(cx,cy,r,0,Math.PI*2); ctx.fill();
+      }
+      ctx.globalCompositeOperation = 'source-over';
+    });
+
+    // Reset
+    document.getElementById('resetBtn').addEventListener('click', ()=>{
+      fillCover();
+    });
+
+    // Save current reveal mask as PNG (composes ocean + transparent erased area -> show ocean)
+    document.getElementById('saveBtn').addEventListener('click', ()=>{
+      // we'll create a temporary canvas to composite: background (ocean) + mask (erased cover)
+      const tmp = document.createElement('canvas'); tmp.width = w; tmp.height = h; const tctx = tmp.getContext('2d');
+
+      // draw ocean look: gradient + simple waves (approximation)
+      const g = tctx.createLinearGradient(0,0,h,0);
+      tctx.fillStyle = '#91e1ff'; tctx.fillRect(0,0,w,h);
+      // draw simple shore rectangle at bottom
+      tctx.fillStyle = '#e8c997'; tctx.fillRect(0,h*0.78,w,h*0.22);
+
+      // Now draw the cover canvas but use it as alpha mask: areas erased are transparent.
+      // Create mask image data
+      tctx.globalCompositeOperation = 'destination-over';
+      // draw the cover gradient
+      const coverGrad = tctx.createLinearGradient(0,0,0,h);
+      coverGrad.addColorStop(0, '#f8f7f3');
+      coverGrad.addColorStop(1, '#dfe6ea');
+      tctx.fillStyle = coverGrad; tctx.fillRect(0,0,w,h);
+
+      // then erase where user already erased by copying current canvas as alpha
+      // approach: use the current canvas as a mask by setting globalCompositeOperation to 'destination-out' and drawing existing mask
+      tctx.globalCompositeOperation = 'destination-out';
+      tctx.drawImage(canvas,0,0);
+
+      // produce data URL and prompt download
+      const url = tmp.toDataURL('image/png');
+      const a = document.createElement('a'); a.href = url; a.download = 'oceano.png'; a.click();
+    });
+
+    // Accessibility: keyboard ctrl+R to reset
+    window.addEventListener('keydown', (e)=>{ if((e.ctrlKey||e.metaKey) && e.key.toLowerCase()==='r'){ e.preventDefault(); fillCover(); } });
+  </script>
+</body>
+</html>
